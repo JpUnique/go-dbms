@@ -150,9 +150,10 @@ func main() {
 
 		// Define allowed origins explicitly
 		allowedOrigins := map[string]bool{
-			"http://localhost:3000":     true,
-			"http://140.238.79.81:3000": true, // Oracle Cloud deployment
-			"http://100.91.202.86:3000": true, // Physical server (Tailscale)
+			"http://localhost:3000":      true,
+			"http://140.238.79.81:3000":  true, // Oracle Cloud deployment
+			"http://100.91.202.86:3000":  true, // Physical server (Tailscale)
+			"http://192.168.86.228:3000": true, // Physical server (office LAN)
 			// Add production domain here later: "https://yourdomain.com": true,
 		}
 

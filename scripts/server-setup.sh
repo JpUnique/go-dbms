@@ -165,10 +165,10 @@ if [ ! -d "$FRONTEND_DIR" ]; then
   git clone "$REACT_REPO_URL" "$FRONTEND_DIR"
 fi
 
-log "Building frontend against Tailscale IP $TAILSCALE_IP"
+log "Building frontend (auto-detects the backend host from the browser URL — no fixed VITE_API_URL needed)"
 (
   cd "$FRONTEND_DIR"
-  echo "VITE_API_URL=http://$TAILSCALE_IP:4000/dbms/v1" > .env.production
+  rm -f .env.production
   pnpm install
   pnpm build
 )
