@@ -149,3 +149,12 @@ POST /chat/ask
 
 ### pgvector setup
 Run `CREATE EXTENSION IF NOT EXISTS vector;` once on the database before running migrations (or set `RUN_MIGRATION=true` — the schema handles it). The IVFFlat index on `document_chunks.embedding` requires at least ~100 rows to be effective; on a fresh DB with few documents cosine search still works via sequential scan.
+
+## Remote Access
+
+Team members reach the office server two ways:
+
+- **Admin device**: Tailscale (`scripts/server-setup.sh` installs it). Tailscale's free plan caps a tailnet at 3 users, so it's not used for the whole team.
+- **Team (up to 10 users)**: self-hosted SoftEther VPN, set up as step 11 of `scripts/server-setup.sh` (built from source, systemd-managed, SecureNAT so clients reach the office LAN without bridging the server's own NIC). Gated on `SOFTETHER_ADMIN_PASSWORD` / `SOFTETHER_HUB_PASSWORD` / `SOFTETHER_IPSEC_PSK` (and optional `SOFTETHER_USERS`) being set in `.env` — leave them unset and the rest of the script still runs, skipping just this step. The script can't do the router-side steps for you: a DHCP reservation for this server's LAN IP, and a port-forward on tcp/443 (plus udp/500, udp/4500, udp/1701 for L2TP/IPsec).
+
+The office LAN IP hardcoded into `main.go`'s CORS allowlist (`192.168.86.228`) relies on a DHCP reservation on the office router — without one, the server's LAN IP can drift and silently break CORS until someone notices and adds the new IP.
