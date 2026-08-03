@@ -26,6 +26,7 @@ set -euo pipefail
 REACT_REPO_URL="https://github.com/JpUnique/react-dbms.git"
 FRONTEND_DIR="../react-dbms"
 SERVICE_USER="$(whoami)"
+REPO_DIR="$(pwd)"
 
 log()  { printf '\n\033[1;32m==> %s\033[0m\n' "$1"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$1"; }
@@ -62,6 +63,11 @@ if ! command -v docker >/dev/null 2>&1; then
 else
   log "Docker already installed, skipping"
 fi
+# Belt-and-suspenders: make sure the daemon itself is enabled to start on
+# boot, regardless of whether this is a fresh install or a re-run. Combined
+# with docker-compose.yml's "restart: unless-stopped" on every service, this
+# is what makes the whole stack come back up on its own after a reboot.
+sudo systemctl enable --now docker
 
 # ---- 3. Node.js + pnpm ----
 if ! command -v node >/dev/null 2>&1; then
@@ -347,12 +353,55 @@ if [ -n "$SOFTETHER_ADMIN_AUTH" ]; then
   sudo ufw reload
 fi
 
+# ---- 12. Auto-deploy (keeps the server current with origin/main on its own) ----
+# A systemd timer checks for new commits every 5 minutes and right after
+# boot; if there are any, it pulls and re-runs this same script, which
+# rebuilds/restarts the Docker containers and frontend as needed. Combined
+# with docker-compose.yml's restart policies and `docker` being enabled on
+# boot (step 2), this means: server powers on -> stack comes up on its own
+# -> stays current with main without anyone SSHing in.
+#
+# Runs as root (not $SERVICE_USER) so the 'sudo' calls throughout this
+# script never block on an interactive password prompt when fired
+# unattended by systemd.
+log "Installing auto-deploy timer"
+sudo tee /etc/systemd/system/go-dbms-autodeploy.service >/dev/null <<EOF
+[Unit]
+Description=go-dbms auto-deploy (pull + re-run bootstrap on new commits)
+
+[Service]
+Type=oneshot
+ExecStart=$REPO_DIR/scripts/auto-deploy.sh
+EOF
+
+sudo tee /etc/systemd/system/go-dbms-autodeploy.timer >/dev/null <<'EOF'
+[Unit]
+Description=Run go-dbms auto-deploy on boot and every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now go-dbms-autodeploy.timer
+
 log "Done"
 echo "Backend:  http://$TAILSCALE_IP:4000/dbms/v1"
 echo "Frontend: http://$TAILSCALE_IP:3000"
 echo
 echo "In-office staff: reach the app directly on the LAN — no VPN needed —"
 echo "as long as the router has a DHCP reservation pinning this server's IP."
+echo
+echo "Auto-deploy is active: this server checks origin/main every 5 minutes"
+echo "(and right after boot) and pulls + re-applies any new commits on its"
+echo "own. Check status with: sudo systemctl status go-dbms-autodeploy.timer"
+echo "and logs with: sudo journalctl -u go-dbms-autodeploy.service -n 50"
+echo "Disable any time with: sudo systemctl disable --now go-dbms-autodeploy.timer"
 echo
 echo "Tailscale (this admin device): http://$TAILSCALE_IP:3000"
 echo
