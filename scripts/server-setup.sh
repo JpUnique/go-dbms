@@ -200,48 +200,70 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --now react-dbms
 
-# ---- 11. SoftEther VPN (team access — Tailscale's free plan caps at 3 users) ----
-# Set SOFTETHER_ADMIN_PASSWORD / SOFTETHER_HUB_PASSWORD / SOFTETHER_IPSEC_PSK
-# (and optionally SOFTETHER_USERS="alice bob carol ...") in .env to enable this
-# step. Leave them unset to skip — the rest of the script still runs.
+# ---- 11. SoftEther VPN (remote/home access — Tailscale's free plan caps at 3 users) ----
+# Fully self-configuring: all passwords/keys are generated on first run and
+# persisted in $SOFTETHER_SECRETS_FILE (root-only) so re-runs reuse them
+# instead of rotating credentials already handed out to staff. Placeholder
+# accounts (staff01..staff10) are created since real staff usernames aren't
+# known yet — rename/replace them later via vpncmd once people are onboarding,
+# or override with SOFTETHER_USERS="realname1 realname2 ..." before running.
+# In-office staff don't need this at all — they already reach the app directly
+# over the LAN at the server's static IP; this is only for staff working from
+# home.
+log "Setting up SoftEther VPN for remote/home access"
+
 VPNDIR=/usr/local/vpnserver
 SOFTETHER_HUB_NAME="${SOFTETHER_HUB_NAME:-OfficeVPN}"
 SOFTETHER_PORT="${SOFTETHER_PORT:-443}"
+SOFTETHER_SECRETS_FILE="/root/softether-vpn-secrets.env"
 SOFTETHER_CREDS_FILE="/root/softether-vpn-credentials.txt"
+SOFTETHER_USERS_RECORD="/root/softether-vpn-users-created.txt"
+SOFTETHER_USERS="${SOFTETHER_USERS:-staff01 staff02 staff03 staff04 staff05 staff06 staff07 staff08 staff09 staff10}"
 
-if [ -z "${SOFTETHER_ADMIN_PASSWORD:-}" ] || [ -z "${SOFTETHER_HUB_PASSWORD:-}" ] || [ -z "${SOFTETHER_IPSEC_PSK:-}" ]; then
-  warn "SOFTETHER_ADMIN_PASSWORD / SOFTETHER_HUB_PASSWORD / SOFTETHER_IPSEC_PSK not set in .env — skipping SoftEther VPN setup."
-  warn "Add them and re-run this script to stand up team VPN access."
+if sudo test -f "$SOFTETHER_SECRETS_FILE"; then
+  log "Reusing previously generated SoftEther secrets"
+  # shellcheck disable=SC1090
+  source <(sudo cat "$SOFTETHER_SECRETS_FILE")
 else
-  log "Setting up SoftEther VPN for team access"
+  log "Generating SoftEther admin/hub passwords and IPsec PSK"
+  SOFTETHER_ADMIN_PASSWORD="$(openssl rand -hex 20)"
+  SOFTETHER_HUB_PASSWORD="$(openssl rand -hex 20)"
+  SOFTETHER_IPSEC_PSK="$(openssl rand -hex 20)"
+  sudo tee "$SOFTETHER_SECRETS_FILE" >/dev/null <<EOF
+SOFTETHER_ADMIN_PASSWORD=$SOFTETHER_ADMIN_PASSWORD
+SOFTETHER_HUB_PASSWORD=$SOFTETHER_HUB_PASSWORD
+SOFTETHER_IPSEC_PSK=$SOFTETHER_IPSEC_PSK
+EOF
+  sudo chmod 600 "$SOFTETHER_SECRETS_FILE"
+fi
 
-  if [ ! -x "$VPNDIR/vpnserver" ]; then
-    log "Installing SoftEther build dependencies"
-    sudo apt-get install -y build-essential libncurses-dev libssl-dev libreadline-dev linux-libc-dev zlib1g-dev
+if [ ! -x "$VPNDIR/vpnserver" ]; then
+  log "Installing SoftEther build dependencies"
+  sudo apt-get install -y build-essential libncurses-dev libssl-dev libreadline-dev linux-libc-dev zlib1g-dev
 
-    log "Fetching and building SoftEther VPN from source (this takes a few minutes)"
-    SOFTETHER_BUILD_DIR="$(mktemp -d)"
-    git clone --depth 1 https://github.com/SoftEtherVPN/SoftEtherVPN_Stable.git "$SOFTETHER_BUILD_DIR/src"
-    (
-      cd "$SOFTETHER_BUILD_DIR/src"
-      ./configure
-      yes '1' | make
-    )
+  log "Fetching and building SoftEther VPN from source (this takes a few minutes)"
+  SOFTETHER_BUILD_DIR="$(mktemp -d)"
+  git clone --depth 1 https://github.com/SoftEtherVPN/SoftEtherVPN_Stable.git "$SOFTETHER_BUILD_DIR/src"
+  (
+    cd "$SOFTETHER_BUILD_DIR/src"
+    ./configure
+    yes '1' | make
+  )
 
-    log "Installing to $VPNDIR"
-    sudo mkdir -p "$VPNDIR"
-    sudo cp -r "$SOFTETHER_BUILD_DIR/src/bin/vpnserver/." "$VPNDIR/"
-    sudo cp "$SOFTETHER_BUILD_DIR/src/bin/vpncmd/vpncmd" "$VPNDIR/"
-    sudo chmod 600 "$VPNDIR"/*
-    sudo chmod 700 "$VPNDIR/vpnserver" "$VPNDIR/vpncmd"
-    rm -rf "$SOFTETHER_BUILD_DIR"
-  else
-    log "SoftEther already built at $VPNDIR, skipping build"
-  fi
+  log "Installing to $VPNDIR"
+  sudo mkdir -p "$VPNDIR"
+  sudo cp -r "$SOFTETHER_BUILD_DIR/src/bin/vpnserver/." "$VPNDIR/"
+  sudo cp "$SOFTETHER_BUILD_DIR/src/bin/vpncmd/vpncmd" "$VPNDIR/"
+  sudo chmod 600 "$VPNDIR"/*
+  sudo chmod 700 "$VPNDIR/vpnserver" "$VPNDIR/vpncmd"
+  rm -rf "$SOFTETHER_BUILD_DIR"
+else
+  log "SoftEther already built at $VPNDIR, skipping build"
+fi
 
-  if [ ! -f /etc/systemd/system/softether-vpnserver.service ]; then
-    log "Installing SoftEther systemd service"
-    sudo tee /etc/systemd/system/softether-vpnserver.service >/dev/null <<EOF
+if [ ! -f /etc/systemd/system/softether-vpnserver.service ]; then
+  log "Installing SoftEther systemd service"
+  sudo tee /etc/systemd/system/softether-vpnserver.service >/dev/null <<EOF
 [Unit]
 Description=SoftEther VPN Server
 After=network.target
@@ -257,75 +279,85 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now softether-vpnserver
-  else
-    log "SoftEther systemd service already installed, restarting to pick up any changes"
-    sudo systemctl restart softether-vpnserver
-  fi
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now softether-vpnserver
+else
+  log "SoftEther systemd service already installed, restarting to pick up any changes"
+  sudo systemctl restart softether-vpnserver
+fi
 
-  log "Waiting for vpncmd to be able to reach the server"
-  for i in $(seq 1 15); do
-    "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerInfoGet >/dev/null 2>&1 && break
-    "$VPNDIR/vpncmd" localhost /SERVER "/PASSWORD:$SOFTETHER_ADMIN_PASSWORD" /CMD ServerInfoGet >/dev/null 2>&1 && break
-    sleep 1
-  done
+log "Waiting for vpncmd to be able to reach the server"
+for i in $(seq 1 15); do
+  "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerInfoGet >/dev/null 2>&1 && break
+  "$VPNDIR/vpncmd" localhost /SERVER "/PASSWORD:$SOFTETHER_ADMIN_PASSWORD" /CMD ServerInfoGet >/dev/null 2>&1 && break
+  sleep 1
+done
 
-  # Fresh install has a blank admin password; a re-run already has it set.
-  if "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerInfoGet >/dev/null 2>&1; then
-    log "Fresh SoftEther install detected — setting admin password"
-    "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerPasswordSet "$SOFTETHER_ADMIN_PASSWORD"
-    SOFTETHER_ADMIN_AUTH="/PASSWORD:$SOFTETHER_ADMIN_PASSWORD"
-  elif "$VPNDIR/vpncmd" localhost /SERVER "/PASSWORD:$SOFTETHER_ADMIN_PASSWORD" /CMD ServerInfoGet >/dev/null 2>&1; then
-    log "SoftEther admin password already configured, reusing it"
-    SOFTETHER_ADMIN_AUTH="/PASSWORD:$SOFTETHER_ADMIN_PASSWORD"
-  else
-    warn "Could not authenticate to vpncmd with a blank or with SOFTETHER_ADMIN_PASSWORD — skipping hub/user setup."
-    SOFTETHER_ADMIN_AUTH=""
-  fi
+# Fresh install has a blank admin password; a re-run already has it set.
+if "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerInfoGet >/dev/null 2>&1; then
+  log "Fresh SoftEther install detected — setting admin password"
+  "$VPNDIR/vpncmd" localhost /SERVER /PASSWORD: /CMD ServerPasswordSet "$SOFTETHER_ADMIN_PASSWORD"
+  SOFTETHER_ADMIN_AUTH="/PASSWORD:$SOFTETHER_ADMIN_PASSWORD"
+elif "$VPNDIR/vpncmd" localhost /SERVER "/PASSWORD:$SOFTETHER_ADMIN_PASSWORD" /CMD ServerInfoGet >/dev/null 2>&1; then
+  log "SoftEther admin password already configured, reusing it"
+  SOFTETHER_ADMIN_AUTH="/PASSWORD:$SOFTETHER_ADMIN_PASSWORD"
+else
+  warn "Could not authenticate to vpncmd with a blank or with the stored admin password — skipping hub/user setup."
+  SOFTETHER_ADMIN_AUTH=""
+fi
 
-  if [ -n "$SOFTETHER_ADMIN_AUTH" ]; then
-    # SecureNAT (not a Local Bridge) is used deliberately: it runs entirely
-    # inside the VPN Server process and NATs client traffic out through this
-    # box's real NIC, so VPN clients can reach the office LAN without
-    # touching this server's own network interface config — a bridge setup
-    # risks breaking this server's own connectivity if misconfigured.
-    SOFTETHER_CMDFILE="$(mktemp)"
-    {
-      echo "HubCreate $SOFTETHER_HUB_NAME /PASSWORD:$SOFTETHER_HUB_PASSWORD"
-      echo "Hub $SOFTETHER_HUB_NAME"
-      echo "SecureNatEnable"
-      echo "IPsecEnable /L2TP:yes /L2TPRAW:no /ETHERIP:no /PSK:$SOFTETHER_IPSEC_PSK"
-      for u in ${SOFTETHER_USERS:-}; do
-        pw="$(openssl rand -base64 12)"
-        echo "UserCreate $u /GROUP:none /REALNAME:none /NOTE:none"
-        echo "UserPasswordSet $u /PASSWORD:$pw"
-        echo "$u:$pw" | sudo tee -a "$SOFTETHER_CREDS_FILE" >/dev/null
-      done
-    } > "$SOFTETHER_CMDFILE"
+if [ -n "$SOFTETHER_ADMIN_AUTH" ]; then
+  sudo touch "$SOFTETHER_USERS_RECORD"
 
-    log "Applying SoftEther hub/user configuration (existing hub/users show harmless 'already exists' errors on re-run)"
-    "$VPNDIR/vpncmd" localhost /SERVER "$SOFTETHER_ADMIN_AUTH" /IN:"$SOFTETHER_CMDFILE" || true
-    rm -f "$SOFTETHER_CMDFILE"
-    [ -f "$SOFTETHER_CREDS_FILE" ] && sudo chmod 600 "$SOFTETHER_CREDS_FILE"
+  # SecureNAT (not a Local Bridge) is used deliberately: it runs entirely
+  # inside the VPN Server process and NATs client traffic out through this
+  # box's real NIC, so VPN clients can reach the office LAN without
+  # touching this server's own network interface config — a bridge setup
+  # risks breaking this server's own connectivity if misconfigured.
+  SOFTETHER_CMDFILE="$(mktemp)"
+  {
+    echo "HubCreate $SOFTETHER_HUB_NAME /PASSWORD:$SOFTETHER_HUB_PASSWORD"
+    echo "Hub $SOFTETHER_HUB_NAME"
+    echo "SecureNatEnable"
+    echo "IPsecEnable /L2TP:yes /L2TPRAW:no /ETHERIP:no /PSK:$SOFTETHER_IPSEC_PSK"
+    # Only ever create a user once — re-running this script must never
+    # silently rotate the password of an account already handed to staff.
+    for u in $SOFTETHER_USERS; do
+      if sudo grep -qx "$u" "$SOFTETHER_USERS_RECORD" 2>/dev/null; then
+        continue
+      fi
+      pw="$(openssl rand -base64 12)"
+      echo "UserCreate $u /GROUP:none /REALNAME:none /NOTE:none"
+      echo "UserPasswordSet $u /PASSWORD:$pw"
+      echo "$u:$pw" | sudo tee -a "$SOFTETHER_CREDS_FILE" >/dev/null
+      echo "$u" | sudo tee -a "$SOFTETHER_USERS_RECORD" >/dev/null
+    done
+  } > "$SOFTETHER_CMDFILE"
 
-    log "Opening SoftEther VPN ports in ufw"
-    sudo ufw allow "$SOFTETHER_PORT"/tcp comment 'SoftEther VPN (SSL)'
-    sudo ufw allow 500/udp comment 'SoftEther L2TP/IPsec'
-    sudo ufw allow 4500/udp comment 'SoftEther L2TP/IPsec NAT-T'
-    sudo ufw allow 1701/udp comment 'SoftEther L2TP/IPsec'
-    sudo ufw reload
-  fi
+  log "Applying SoftEther hub/user configuration"
+  "$VPNDIR/vpncmd" localhost /SERVER "$SOFTETHER_ADMIN_AUTH" /IN:"$SOFTETHER_CMDFILE" || true
+  rm -f "$SOFTETHER_CMDFILE"
+  [ -f "$SOFTETHER_CREDS_FILE" ] && sudo chmod 600 "$SOFTETHER_CREDS_FILE"
+
+  log "Opening SoftEther VPN ports in ufw"
+  sudo ufw allow "$SOFTETHER_PORT"/tcp comment 'SoftEther VPN (SSL)'
+  sudo ufw allow 500/udp comment 'SoftEther L2TP/IPsec'
+  sudo ufw allow 4500/udp comment 'SoftEther L2TP/IPsec NAT-T'
+  sudo ufw allow 1701/udp comment 'SoftEther L2TP/IPsec'
+  sudo ufw reload
 fi
 
 log "Done"
 echo "Backend:  http://$TAILSCALE_IP:4000/dbms/v1"
 echo "Frontend: http://$TAILSCALE_IP:3000"
 echo
+echo "In-office staff: reach the app directly on the LAN — no VPN needed —"
+echo "as long as the router has a DHCP reservation pinning this server's IP."
+echo
 echo "Tailscale (this admin device): http://$TAILSCALE_IP:3000"
 echo
 if [ -n "${SOFTETHER_ADMIN_AUTH:-}" ]; then
-  echo "SoftEther VPN (team, up to 10 users):"
+  echo "SoftEther VPN (home/remote staff, up to 10 users):"
   echo "  Hub: $SOFTETHER_HUB_NAME | SSL-VPN port: $SOFTETHER_PORT/tcp | L2TP/IPsec: udp/500, udp/4500, udp/1701"
   [ -f "$SOFTETHER_CREDS_FILE" ] && echo "  User credentials: $SOFTETHER_CREDS_FILE (root-only — distribute securely, then delete it)"
   echo
@@ -333,6 +365,5 @@ if [ -n "${SOFTETHER_ADMIN_AUTH:-}" ]; then
   warn "reservation for this server's LAN IP and (2) a port-forward to it on tcp/$SOFTETHER_PORT"
   warn "(and udp/500, udp/4500, udp/1701 if using L2TP/IPsec)."
 else
-  echo "SoftEther VPN (team access) was skipped — set SOFTETHER_ADMIN_PASSWORD /"
-  echo "SOFTETHER_HUB_PASSWORD / SOFTETHER_IPSEC_PSK / SOFTETHER_USERS in .env and re-run to enable it."
+  echo "SoftEther VPN setup hit an error — check the log above and re-run this script."
 fi
