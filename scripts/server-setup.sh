@@ -113,9 +113,24 @@ TAILSCALE_IP="$(tailscale ip -4)"
 log "Tailscale IP: $TAILSCALE_IP"
 
 # ---- 5. Firewall ----
-log "Configuring ufw (SSH + Tailscale only — app ports are NOT exposed to the LAN/internet)"
+log "Configuring ufw"
 sudo ufw allow 22/tcp
 sudo ufw allow in on tailscale0
+
+# Open the frontend/backend ports to this server's own LAN so in-office
+# staff can reach the app directly, without exposing them to the wider
+# internet. Detected from the default-route interface rather than
+# hardcoded, so this is correct on any subnet this ends up deployed on.
+LAN_IFACE="$(ip route show default | awk '{print $5; exit}')"
+LAN_SUBNET="$(ip -o -4 addr show dev "$LAN_IFACE" 2>/dev/null | awk '{print $4; exit}')"
+if [ -n "$LAN_SUBNET" ]; then
+  log "Allowing frontend/backend ports from local subnet $LAN_SUBNET"
+  sudo ufw allow from "$LAN_SUBNET" to any port 3000 proto tcp comment 'frontend (LAN)'
+  sudo ufw allow from "$LAN_SUBNET" to any port 4000 proto tcp comment 'backend (LAN)'
+else
+  warn "Could not detect this server's LAN subnet — ports 3000/4000 are only reachable via Tailscale until a ufw rule is added manually."
+fi
+
 sudo ufw --force enable
 
 # ---- 6. Ollama (local embeddings + chat for the RAG feature) ----
