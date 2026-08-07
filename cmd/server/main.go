@@ -154,6 +154,7 @@ func main() {
 			"http://140.238.79.81:3000":  true, // Oracle Cloud deployment
 			"http://100.91.202.86:3000":  true, // Physical server (Tailscale)
 			"http://192.168.86.228:3000": true, // Physical server (office LAN)
+			"http://192.168.1.50:3000":   true, // dms-server (data center LAN)
 			// Add production domain here later: "https://yourdomain.com": true,
 		}
 
