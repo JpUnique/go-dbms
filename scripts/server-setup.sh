@@ -12,7 +12,10 @@ set -euo pipefail
 #       server's LAN IP to its MAC address, so it never changes
 #       and doesn't need re-adding to main.go's CORS allowlist.
 #   2. This repo is cloned on the server and you're running the
-#      script from inside it:
+#      script from inside it. On a totally fresh box with nothing
+#      installed yet, scripts/bootstrap.sh does that part for you:
+#        curl -fsSL https://raw.githubusercontent.com/JpUnique/go-dbms/main/scripts/bootstrap.sh | bash
+#      Otherwise, clone it yourself and run this directly:
 #        git clone https://github.com/JpUnique/go-dbms.git
 #        cd go-dbms
 #        chmod +x scripts/server-setup.sh
