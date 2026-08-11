@@ -492,6 +492,29 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id
 -- NULL <> NULL in Postgres — two folders named "Reports" can coexist at
 -- root for the same owner. Bulk/folder upload does get-or-create-by-path
 -- very frequently, so this needs to actually hold at the root level too.
+--
+-- Existing databases can already have duplicate (name, owner_id) root
+-- folders (e.g. several "Root" folders for the same user, created before
+-- this constraint existed), which would make the CREATE UNIQUE INDEX below
+-- fail outright. Rename every duplicate but the oldest — non-destructive,
+-- no folder or its contents are touched beyond its name — before adding
+-- the constraint, so this migration is safe to run against real data.
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT id, name,
+           ROW_NUMBER() OVER (PARTITION BY name, owner_id ORDER BY created_at) AS rn
+    FROM folders
+    WHERE parent_id IS NULL
+  LOOP
+    IF r.rn > 1 THEN
+      UPDATE folders SET name = r.name || ' (' || r.rn || ')' WHERE id = r.id;
+    END IF;
+  END LOOP;
+END $$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_folder_root ON folders(name, owner_id) WHERE parent_id IS NULL;
 
 -- ===============================
