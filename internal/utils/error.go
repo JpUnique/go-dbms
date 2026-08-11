@@ -10,4 +10,5 @@ var (
 	ErrInternal            = errors.New("internal server error")
 	ErrInvalidInput        = errors.New("invalid input")
 	ErrTwoFactorNotEnabled = errors.New("two-factor authentication not enabled")
+	ErrTooLarge            = errors.New("request too large")
 )

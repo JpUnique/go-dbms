@@ -27,12 +27,13 @@ func RegisterDocumentRoutes(
 
 	// Admin-only cross-department browsing — registered before "/:id" so the
 	// literal "by-department"/"department-counts" segments match first.
-	docs.GET("/by-department", middleware.AdminOnly(), documentHandler.GetByDepartment)
-	docs.GET("/department-counts", middleware.AdminOnly(), documentHandler.CountByDepartment)
+	docs.GET("/by-department", middleware.SuperAdminOnly(), documentHandler.GetByDepartment)
+	docs.GET("/department-counts", middleware.SuperAdminOnly(), documentHandler.CountByDepartment)
 
 	docs.GET("/:id", documentHandler.GetOne)
 	docs.GET("/:id/download", documentHandler.Download)
 	docs.PATCH("/:id", documentHandler.Update)
 	docs.DELETE("/:id", documentHandler.Delete)
 	docs.POST("/:id/star", documentHandler.ToggleStar)
+	docs.POST("/:id/copy", documentHandler.Copy)
 }

@@ -65,6 +65,41 @@ func (s *RAGService) IndexDocument(ctx context.Context, documentID, fileExt stri
 	log.Printf("rag index [%s]: indexed %d chunks", documentID, len(chunks))
 }
 
+// IndexDocumentSync is IndexDocument's error-returning twin, for the upload
+// worker pool — unlike the fire-and-forget goroutine version, the worker
+// needs the error to decide whether to retry or mark the job item failed.
+func (s *RAGService) IndexDocumentSync(ctx context.Context, documentID, fileExt string, fileData []byte) error {
+	text, err := rag.ExtractText(fileData, fileExt)
+	if err != nil {
+		return fmt.Errorf("extract: %w", err)
+	}
+
+	chunks := rag.Chunk(text)
+	if len(chunks) == 0 {
+		return nil
+	}
+
+	embeddings, err := s.embedder.EmbedBatch(ctx, chunks)
+	if err != nil {
+		return fmt.Errorf("embed: %w", err)
+	}
+
+	if err := s.repo.DeleteChunks(ctx, documentID); err != nil {
+		return fmt.Errorf("delete old chunks: %w", err)
+	}
+
+	for i, chunk := range chunks {
+		if i >= len(embeddings) || embeddings[i] == nil {
+			continue
+		}
+		if err := s.repo.SaveChunk(ctx, documentID, i, chunk, embeddings[i]); err != nil {
+			return fmt.Errorf("save chunk %d: %w", i, err)
+		}
+	}
+
+	return nil
+}
+
 // ─── Chat ─────────────────────────────────────────────────────────────────────
 
 type AskRequest struct {

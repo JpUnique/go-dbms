@@ -59,12 +59,13 @@ func (r *CommentRepository) GetAll(ctx context.Context, documentID string) ([]*m
 	return comments, rows.Err()
 }
 
-// Delete removes a comment; only the owner or an admin may delete.
+// Delete removes a comment; only the owner or a super_admin may delete
+// someone else's — department-scoped admin doesn't get this bypass.
 func (r *CommentRepository) Delete(ctx context.Context, commentID, userID, role string) error {
 	var query string
 	var args []any
 
-	if role == "admin" {
+	if role == "super_admin" {
 		query = `DELETE FROM document_comments WHERE id = $1`
 		args = []any{commentID}
 	} else {

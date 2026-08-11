@@ -17,6 +17,7 @@ import (
 	routes "github.com/JpUnique/go-dbms/internal/routes"
 	"github.com/JpUnique/go-dbms/internal/service"
 	"github.com/JpUnique/go-dbms/internal/storage"
+	"github.com/JpUnique/go-dbms/internal/worker"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
@@ -92,18 +93,20 @@ func main() {
 	ragRepo := repository.NewRAGRepository(dbConn)
 	reportRepo := repository.NewReportRepository(dbConn)
 	userShareRepo := repository.NewUserShareRepository(dbConn)
+	uploadJobRepo := repository.NewUploadJobRepository(dbConn)
 	// =========================
 	// SERVICES
 	// =========================
 	authService := service.NewAuthService(userRepo, refreshRepo, recoveryCodeRepo)
-	documentService := service.NewDocumentService(documentRepo, userRepo)
+	uploadJobService := service.NewUploadJobService(uploadJobRepo)
+	documentService := service.NewDocumentService(documentRepo, userRepo, folderRepo, uploadJobService)
 	versionService := service.NewDocumentVersionService(versionRepo, documentRepo, userRepo)
-	folderService := service.NewFolderService(folderRepo)
+	folderService := service.NewFolderService(folderRepo, documentRepo, documentService)
 	notificationService := service.NewNotificationService(notificationRepo)
 	shareService := service.NewShareService(shareRepo, documentRepo, notificationService)
 	tagService := service.NewTagService(tagRepo, documentRepo, userRepo)
 	statsService := service.NewStatsService(statsRepo)
-	bulkService := service.NewBulkService(bulkRepo, folderRepo)
+	bulkService := service.NewBulkService(bulkRepo, folderRepo, documentService)
 	trashService := service.NewTrashService(trashRepo)
 	auditService := service.NewAuditService(auditRepo)
 	commentService := service.NewCommentService(commentRepo, userRepo)
@@ -117,7 +120,8 @@ func main() {
 	// HANDLERS
 	// =========================
 	authHandler := handler.NewAuthHandler(authService, dbConn)
-	documentHandler := handler.NewDocumentHandler(documentService, dbConn, notificationService, ragService)
+	documentHandler := handler.NewDocumentHandler(documentService, dbConn, notificationService, ragService, uploadJobService)
+	uploadJobHandler := handler.NewUploadJobHandler(uploadJobService, documentService, folderService, dbConn)
 	versionHandler := handler.NewDocumentVersionHandler(versionService)
 	folderHandler := handler.NewFolderHandler(folderService)
 	shareHandler := handler.NewShareHandler(shareService)
@@ -233,6 +237,18 @@ func main() {
 	routes.RegisterRAGRoutes(app, ragHandler)
 	routes.RegisterReportRoutes(app, reportHandler)
 	routes.RegisterUserShareRoutes(app, userShareHandler)
+	routes.RegisterUploadJobRoutes(app, uploadJobHandler)
+
+	// =========================
+	// BACKGROUND UPLOAD WORKER POOL
+	// =========================
+	// Processes deferred AV scans + RAG indexing for upload_job_items. Durable
+	// via Postgres — RecoverOrphaned resets anything a previous crash left
+	// stuck 'processing' before workers start picking up work.
+	uploadWorkerCtx, cancelUploadWorkers := context.WithCancel(context.Background())
+	uploadWorkerPool := worker.NewUploadWorkerPool(uploadJobRepo, documentRepo, ragService)
+	uploadWorkerPool.RecoverOrphaned(ctx)
+	uploadWorkerPool.Start(uploadWorkerCtx)
 
 	// =========================
 	// START SERVER
@@ -261,6 +277,11 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatal("forced shutdown:", err)
 	}
+
+	// Stop claiming new items; let whatever's mid-flight finish inside the
+	// same 10s shutdown window as in-flight HTTP requests.
+	cancelUploadWorkers()
+	uploadWorkerPool.Wait()
 
 	log.Println("Server stopped cleanly.")
 }

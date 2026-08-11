@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/JpUnique/go-dbms/internal/models"
 	"github.com/JpUnique/go-dbms/internal/repository"
@@ -11,12 +12,31 @@ import (
 )
 
 type DocumentService struct {
-	repo     *repository.DocumentRepository
-	userRepo *repository.UserRepository
+	repo         *repository.DocumentRepository
+	userRepo     *repository.UserRepository
+	folderRepo   *repository.FolderRepository
+	uploadJobSvc *UploadJobService
 }
 
-func NewDocumentService(repo *repository.DocumentRepository, userRepo *repository.UserRepository) *DocumentService {
-	return &DocumentService{repo: repo, userRepo: userRepo}
+func NewDocumentService(
+	repo *repository.DocumentRepository,
+	userRepo *repository.UserRepository,
+	folderRepo *repository.FolderRepository,
+	uploadJobSvc *UploadJobService,
+) *DocumentService {
+	return &DocumentService{repo: repo, userRepo: userRepo, folderRepo: folderRepo, uploadJobSvc: uploadJobSvc}
+}
+
+// defaultDepartment falls back to the given user's own profile department —
+// used whenever an operation (upload, copy) doesn't have an explicit
+// department, so a document still lands somewhere discoverable via
+// department-scoped visibility instead of with no department at all.
+func (s *DocumentService) defaultDepartment(ctx context.Context, userID string) *string {
+	uploader, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil || uploader == nil || uploader.Department == nil || *uploader.Department == "" {
+		return nil
+	}
+	return uploader.Department
 }
 
 // resolveScope delegates to the shared resolveDeptScope (see scope.go) —
@@ -78,13 +98,84 @@ func (s *DocumentService) Upload(
 		// uploader's own profile department so it's actually discoverable
 		// via department-scoped visibility and the admin Departments page,
 		// instead of silently landing with no department at all.
-		if uploader, err := s.userRepo.GetByID(ctx, userID); err == nil && uploader != nil && uploader.Department != nil && *uploader.Department != "" {
-			doc.Department = uploader.Department
-		}
+		doc.Department = s.defaultDepartment(ctx, userID)
 	}
 
 	if err := s.repo.Create(ctx, doc); err != nil {
 		return nil, fmt.Errorf("document service upload: save document: %w", err)
+	}
+
+	return doc, nil
+}
+
+// ==============================
+// COPY DOCUMENT
+// ==============================
+// Copy duplicates a document's bytes (server-side, via MinIO's own copy —
+// no bytes pass through this process) and creates a brand-new document row
+// owned by the caller. Folders have no cross-user sharing model, so a copy
+// always becomes the caller's own document — "duplicate into my library,"
+// not "share in place." The new copy gets its own RAG index entry, since
+// document_chunks rows are keyed to a single document_id and can't be
+// shared between the source and the copy.
+func (s *DocumentService) Copy(
+	ctx context.Context,
+	docID string,
+	userID string,
+	role string,
+	destFolderID *string,
+) (*models.Document, error) {
+
+	isAdmin, department, err := s.resolveScope(ctx, userID, role)
+	if err != nil {
+		return nil, fmt.Errorf("document service copy: %w", err)
+	}
+
+	src, err := s.repo.GetByID(ctx, docID, userID, isAdmin, department)
+	if err != nil {
+		return nil, fmt.Errorf("document service copy: %w", err)
+	}
+	if src == nil {
+		return nil, utils.ErrNotFound
+	}
+
+	if destFolderID != nil && *destFolderID != "" {
+		folder, err := s.folderRepo.GetByID(ctx, *destFolderID, userID)
+		if err != nil {
+			return nil, fmt.Errorf("document service copy: validate folder: %w", err)
+		}
+		if folder == nil {
+			return nil, utils.ErrInvalidInput
+		}
+	}
+
+	newFileKey := storage.GenerateFileKey(src.FileName)
+	if err := storage.CopyObject(src.OwnerID, src.FileKey, userID, newFileKey); err != nil {
+		return nil, fmt.Errorf("document service copy: storage copy: %w", err)
+	}
+
+	doc := &models.Document{
+		Title:      src.Title + " (copy)",
+		FileName:   src.FileName,
+		FileKey:    newFileKey,
+		FileType:   src.FileType,
+		FileSize:   src.FileSize,
+		OwnerID:    userID,
+		Status:     "draft",
+		FolderID:   destFolderID,
+		Department: s.defaultDepartment(ctx, userID),
+	}
+
+	if err := s.repo.Create(ctx, doc); err != nil {
+		return nil, fmt.Errorf("document service copy: save document: %w", err)
+	}
+
+	if s.uploadJobSvc != nil {
+		if _, err := s.uploadJobSvc.EnqueueSingleUpload(ctx, userID, doc.ID, doc.FileName, doc.FileSize); err != nil {
+			// Non-fatal — the copy itself succeeded; it just won't be
+			// searchable via chat until the next time it's touched.
+			log.Printf("document service copy: enqueue indexing for %s: %v", doc.ID, err)
+		}
 	}
 
 	return doc, nil
@@ -222,7 +313,7 @@ func (s *DocumentService) Delete(
 	role string,
 ) error {
 
-	doc, err := s.repo.Delete(ctx, docID, userID, role == "admin")
+	doc, err := s.repo.Delete(ctx, docID, userID, role == "super_admin")
 	if err != nil {
 		return fmt.Errorf("document service delete: %w", err)
 	}
@@ -264,12 +355,12 @@ func (s *DocumentService) GetAllByFilter(
 	query models.DocumentQuery,
 ) ([]models.DocumentWithMeta, int, error) {
 
-	_, department, err := s.resolveScope(ctx, userID, role)
+	isAdmin, department, err := s.resolveScope(ctx, userID, role)
 	if err != nil {
 		return nil, 0, fmt.Errorf("document service get all: %w", err)
 	}
 
-	docs, total, err := s.repo.GetByUserWithFilter(ctx, userID, department, query)
+	docs, total, err := s.repo.GetByUserWithFilter(ctx, userID, isAdmin, department, query)
 	if err != nil {
 		return nil, 0, fmt.Errorf("document service get all: %w", err)
 	}

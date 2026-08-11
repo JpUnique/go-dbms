@@ -19,4 +19,5 @@ func RegisterFolderRoutes(
 	folders.POST("", handler.Create)
 	folders.PATCH("/:id", handler.Update)
 	folders.DELETE("/:id", handler.Delete)
+	folders.POST("/:id/copy", handler.Copy)
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,14 +17,15 @@ import (
 )
 
 type DocumentHandler struct {
-	service  *service.DocumentService
-	db       *pgxpool.Pool
-	notifSvc *service.NotificationService
-	ragSvc   *service.RAGService
+	service      *service.DocumentService
+	db           *pgxpool.Pool
+	notifSvc     *service.NotificationService
+	ragSvc       *service.RAGService
+	uploadJobSvc *service.UploadJobService
 }
 
-func NewDocumentHandler(service *service.DocumentService, db *pgxpool.Pool, notifSvc *service.NotificationService, ragSvc *service.RAGService) *DocumentHandler {
-	return &DocumentHandler{service: service, db: db, notifSvc: notifSvc, ragSvc: ragSvc}
+func NewDocumentHandler(service *service.DocumentService, db *pgxpool.Pool, notifSvc *service.NotificationService, ragSvc *service.RAGService, uploadJobSvc *service.UploadJobService) *DocumentHandler {
+	return &DocumentHandler{service: service, db: db, notifSvc: notifSvc, ragSvc: ragSvc, uploadJobSvc: uploadJobSvc}
 }
 
 func (h *DocumentHandler) logAudit(c *gin.Context, action, resourceType string, resourceID *string, details map[string]interface{}) {
@@ -111,11 +113,14 @@ func (h *DocumentHandler) Upload(c *gin.Context) {
 		"title": doc.Title, "file_name": doc.FileName, "size": doc.FileSize,
 	})
 	go h.notifSvc.NotifyDocumentUploaded(context.Background(), userID.(string), doc.Title, doc.ID)
-	fileExt := ""
-	if i := strings.LastIndex(doc.FileName, "."); i != -1 {
-		fileExt = doc.FileName[i+1:]
+
+	// RAG indexing is deferred to the durable upload-job worker pool instead
+	// of a bare goroutine, so a server restart mid-index doesn't silently
+	// drop it (see internal/worker.UploadWorkerPool).
+	if _, err := h.uploadJobSvc.EnqueueSingleUpload(context.Background(), userID.(string), doc.ID, doc.FileName, doc.FileSize); err != nil {
+		log.Printf("upload: enqueue indexing job for %s: %v", doc.ID, err)
 	}
-	go h.ragSvc.IndexDocument(context.Background(), doc.ID, fileExt, buf)
+
 	utils.Created(c, gin.H{"document": doc})
 }
 
@@ -294,6 +299,37 @@ func (h *DocumentHandler) Update(c *gin.Context) {
 }
 
 // ==============================
+// COPY DOCUMENT
+// ==============================
+func (h *DocumentHandler) Copy(c *gin.Context) {
+
+	userID, _ := c.Get("userId")
+	role, _ := c.Get("role")
+	docID := c.Param("id")
+
+	var req struct {
+		FolderID *string `json:"folder_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	doc, err := h.service.Copy(c.Request.Context(), docID, userID.(string), role.(string), req.FolderID)
+	if err != nil {
+		switch err {
+		case utils.ErrNotFound:
+			utils.Error(c, http.StatusNotFound, "document not found")
+		case utils.ErrInvalidInput:
+			utils.Error(c, http.StatusBadRequest, "invalid destination folder")
+		default:
+			utils.Error(c, http.StatusInternalServerError, "failed to copy document")
+		}
+		return
+	}
+
+	h.logAudit(c, "copy", "document", &doc.ID, map[string]interface{}{"source_id": docID, "title": doc.Title})
+	utils.Created(c, gin.H{"document": doc})
+}
+
+// ==============================
 // DELETE DOCUMENT
 // ==============================
 func (h *DocumentHandler) Delete(c *gin.Context) {
@@ -405,7 +441,7 @@ func (h *DocumentHandler) GetAllByFilter(c *gin.Context) {
 // ==============================
 // ADMIN: BROWSE DOCUMENTS BY DEPARTMENT
 // ==============================
-// Admin-only (enforced by middleware.AdminOnly() at the route), so unlike
+// Super-admin-only (enforced by middleware.SuperAdminOnly() at the route), so unlike
 // GetAllByFilter this deliberately ignores the caller's own department and
 // owner_id entirely — it lists every document tagged with the requested
 // department, across every uploader.

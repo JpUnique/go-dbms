@@ -21,7 +21,7 @@ func (s *StatsService) GetDashboard(
 	role string,
 ) (map[string]interface{}, error) {
 
-	isAdmin := role == "admin"
+	isAdmin := role == "super_admin"
 
 	data, err := s.repo.GetDashboard(ctx, userID, isAdmin)
 	if err != nil {
@@ -38,7 +38,7 @@ func (s *StatsService) GetActivity(
 	period string,
 ) ([]map[string]interface{}, error) {
 
-	isAdmin := role == "admin"
+	isAdmin := role == "super_admin"
 
 	return s.repo.GetActivity(ctx, userID, isAdmin, period)
 }

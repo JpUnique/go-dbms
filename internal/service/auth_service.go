@@ -390,12 +390,12 @@ func (s *AuthService) ResetPasswordViaTwoFactor(
 		return utils.ErrInvalidCredentials
 	}
 
-	// Self-service reset is admin-only — a regular user's password can only
-	// be reset by an admin (POST /users/:id/reset-password). Returns the
-	// same generic error as every other failure path here (wrong code,
-	// unknown username) so this can't be used to enumerate which accounts
-	// are admin vs not.
-	if user.Role != "admin" {
+	// Self-service reset is super_admin-only — everyone else's password can
+	// only be reset by a super_admin (POST /users/:id/reset-password).
+	// Returns the same generic error as every other failure path here
+	// (wrong code, unknown username) so this can't be used to enumerate
+	// which accounts are super_admin vs not.
+	if user.Role != "super_admin" {
 		return utils.ErrInvalidCredentials
 	}
 
@@ -555,6 +555,16 @@ func (s *AuthService) GetDepartmentStats(ctx context.Context) ([]repository.Depa
 	return s.userRepo.GetDepartmentStats(ctx)
 }
 
+// validRoles are the only values the users.role CHECK constraint accepts —
+// validated here too so a bad value returns a proper 400 instead of an
+// opaque 500 from the DB constraint violation.
+var validRoles = map[string]bool{
+	"super_admin": true,
+	"admin":       true,
+	"editor":      true,
+	"viewer":      true,
+}
+
 // AdminCreateUser creates a user with a specified role and optional department.
 func (s *AuthService) AdminCreateUser(
 	ctx context.Context,
@@ -579,6 +589,9 @@ func (s *AuthService) AdminCreateUser(
 	if role == "" {
 		role = "viewer"
 	}
+	if !validRoles[role] {
+		return nil, utils.ErrInvalidInput
+	}
 
 	user := &models.User{
 		Email:        email,
@@ -595,12 +608,91 @@ func (s *AuthService) AdminCreateUser(
 	return user, nil
 }
 
+// GetUsersInCallersDepartment backs the department-scoped admin's user list
+// (GET /users/department). A super_admin caller sees every user (same as
+// GetAllUsers); an "admin" caller is forced to their own department,
+// looked up server-side rather than trusted from a query param.
+func (s *AuthService) GetUsersInCallersDepartment(ctx context.Context, callerID, callerRole string) ([]models.User, error) {
+	if callerRole == "super_admin" {
+		return s.GetAllUsers(ctx)
+	}
+
+	caller, err := s.userRepo.GetByID(ctx, callerID)
+	if err != nil {
+		return nil, fmt.Errorf("get users in department: %w", err)
+	}
+	if caller == nil || caller.Department == nil || *caller.Department == "" {
+		return nil, nil
+	}
+
+	users, err := s.userRepo.GetByDepartment(ctx, *caller.Department)
+	if err != nil {
+		return nil, fmt.Errorf("get users in department: %w", err)
+	}
+	return users, nil
+}
+
+// UpdateUserRoleScoped backs PATCH /users/:id/role. A super_admin may set
+// any role. A department-scoped "admin" caller may only: (a) act on a
+// target user in their own department, and (b) set the target's role to
+// editor or viewer — never admin/super_admin — so this endpoint can't be
+// used to self-escalate or reach into another department.
+func (s *AuthService) UpdateUserRoleScoped(ctx context.Context, callerID, callerRole, targetID, newRole string) (*models.User, error) {
+	if !validRoles[newRole] {
+		return nil, utils.ErrInvalidInput
+	}
+
+	if callerRole == "super_admin" {
+		user, err := s.userRepo.UpdateRole(ctx, targetID, newRole)
+		if err != nil {
+			return nil, fmt.Errorf("update user role: %w", err)
+		}
+		if user == nil {
+			return nil, utils.ErrNotFound
+		}
+		return user, nil
+	}
+
+	// department-scoped admin
+	if newRole != "editor" && newRole != "viewer" {
+		return nil, utils.ErrUnauthorized
+	}
+
+	caller, err := s.userRepo.GetByID(ctx, callerID)
+	if err != nil {
+		return nil, fmt.Errorf("update user role: %w", err)
+	}
+	if caller == nil || caller.Department == nil || *caller.Department == "" {
+		return nil, utils.ErrUnauthorized
+	}
+
+	target, err := s.userRepo.GetByID(ctx, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("update user role: %w", err)
+	}
+	if target == nil || target.Department == nil || *target.Department != *caller.Department {
+		return nil, utils.ErrUnauthorized
+	}
+
+	user, err := s.userRepo.UpdateRole(ctx, targetID, newRole)
+	if err != nil {
+		return nil, fmt.Errorf("update user role: %w", err)
+	}
+	if user == nil {
+		return nil, utils.ErrNotFound
+	}
+	return user, nil
+}
+
 // AdminUpdateUser updates name, email, role, and department for any user.
 func (s *AuthService) AdminUpdateUser(
 	ctx context.Context,
 	userID, name, email, role string,
 	department *string,
 ) (*models.User, error) {
+	if !validRoles[role] {
+		return nil, utils.ErrInvalidInput
+	}
 	return s.userRepo.AdminUpdateUser(ctx, userID, name, email, role, department)
 }
 

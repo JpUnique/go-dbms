@@ -275,6 +275,57 @@ func (r *UserRepository) GetAll(ctx context.Context) ([]models.User, error) {
 	return users, nil
 }
 
+// GetByDepartment lists every user in a given department — backs the
+// department-scoped admin's user-management view (GET /users/department).
+func (r *UserRepository) GetByDepartment(ctx context.Context, department string) ([]models.User, error) {
+
+	query := `
+    SELECT u.id, u.email, u.name, u.role, u.department, u.status,
+           u.last_login, u.created_at, u.updated_at,
+           COALESCE(tf.enabled AND tf.verified, false) AS two_factor_enabled
+    FROM users u
+    LEFT JOIN user_two_factor tf ON tf.user_id = u.id
+    WHERE u.department = $1
+    ORDER BY u.created_at DESC
+    `
+
+	rows, err := r.db.Query(ctx, query, department)
+	if err != nil {
+		return nil, fmt.Errorf("get users by department: %w", err)
+	}
+	defer rows.Close()
+
+	var users []models.User
+
+	for rows.Next() {
+		var user models.User
+
+		err := rows.Scan(
+			&user.ID,
+			&user.Email,
+			&user.Name,
+			&user.Role,
+			&user.Department,
+			&user.Status,
+			&user.LastLogin,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+			&user.TwoFactorEnabled,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan user: %w", err)
+		}
+
+		users = append(users, user)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows error: %w", err)
+	}
+
+	return users, nil
+}
+
 func (r *UserRepository) GetAdmins(ctx context.Context) ([]models.User, error) {
 	query := `SELECT id, email, name, role, department, status, created_at, updated_at FROM users WHERE role = 'admin' AND status = 'active'`
 	rows, err := r.db.Query(ctx, query)
@@ -517,6 +568,30 @@ func (r *UserRepository) GetDepartmentStats(ctx context.Context) ([]DepartmentSt
 		stats = []DepartmentStat{}
 	}
 	return stats, nil
+}
+
+// UpdateRole sets just a user's role — used by the department-scoped
+// PATCH /users/:id/role endpoint, narrower than AdminUpdateUser which also
+// touches name/email/department.
+func (r *UserRepository) UpdateRole(ctx context.Context, userID, role string) (*models.User, error) {
+	query := `
+	UPDATE users
+	SET role = $1, updated_at = NOW()
+	WHERE id = $2
+	RETURNING id, email, name, role, department, status, created_at, updated_at
+	`
+	user := &models.User{}
+	err := r.db.QueryRow(ctx, query, role, userID).Scan(
+		&user.ID, &user.Email, &user.Name, &user.Role,
+		&user.Department, &user.Status, &user.CreatedAt, &user.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("update user role: %w", err)
+	}
+	return user, nil
 }
 
 // AdminUpdateUser updates a user's editable fields (name, email, role, department).

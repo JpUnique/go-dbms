@@ -484,3 +484,101 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id);
+
+-- ===============================
+-- FOLDERS: dedupe root-level folders too
+-- ===============================
+-- uniq_folder (name, parent_id, owner_id) doesn't dedupe root folders since
+-- NULL <> NULL in Postgres — two folders named "Reports" can coexist at
+-- root for the same owner. Bulk/folder upload does get-or-create-by-path
+-- very frequently, so this needs to actually hold at the root level too.
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_folder_root ON folders(name, owner_id) WHERE parent_id IS NULL;
+
+-- ===============================
+-- UPLOAD JOBS (background bulk/folder upload processing)
+-- ===============================
+CREATE TABLE IF NOT EXISTS upload_jobs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+
+  kind TEXT NOT NULL DEFAULT 'bulk'
+    CHECK (kind IN ('single', 'bulk', 'folder')),
+
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'processing', 'completed', 'completed_with_errors', 'failed', 'cancelled')),
+
+  total_items INTEGER NOT NULL DEFAULT 0,
+  completed_items INTEGER NOT NULL DEFAULT 0,
+  failed_items INTEGER NOT NULL DEFAULT 0,
+
+  root_folder_id UUID REFERENCES folders(id) ON DELETE SET NULL,
+  label TEXT,
+
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_upload_jobs_owner ON upload_jobs(owner_id);
+CREATE INDEX IF NOT EXISTS idx_upload_jobs_status ON upload_jobs(status);
+
+CREATE OR REPLACE TRIGGER trg_upload_jobs_updated
+BEFORE UPDATE ON upload_jobs
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS upload_job_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  job_id UUID NOT NULL REFERENCES upload_jobs(id) ON DELETE CASCADE,
+  document_id UUID REFERENCES documents(id) ON DELETE SET NULL,
+
+  relative_path TEXT NOT NULL DEFAULT '',
+  file_name TEXT NOT NULL,
+  file_size BIGINT NOT NULL,
+  content_type TEXT,
+
+  needs_scan BOOLEAN NOT NULL DEFAULT false,
+
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'processing', 'done', 'failed', 'skipped')),
+
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  claimed_at TIMESTAMPTZ,
+
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_upload_job_items_job ON upload_job_items(job_id);
+CREATE INDEX IF NOT EXISTS idx_upload_job_items_claim ON upload_job_items(status, claimed_at);
+
+CREATE OR REPLACE TRIGGER trg_upload_job_items_updated
+BEFORE UPDATE ON upload_job_items
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ===============================
+-- ROLES: add super_admin above admin
+-- ===============================
+-- "admin" used to mean "sees/manages everything, no department boundary."
+-- It now means "manages editor/viewer within one department"; the old
+-- unrestricted capability moves to a new "super_admin" role. Widening the
+-- CHECK is safe to rerun every time (DROP IF EXISTS + re-ADD).
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check
+  CHECK (role IN ('super_admin', 'admin', 'editor', 'viewer'));
+
+-- One-time promotion of existing admins to super_admin. Guarded so it only
+-- ever fires once — RunSeed always creates/finds one 'admin' row, so this
+-- runs exactly once ever; after that, at least one super_admin always
+-- exists, permanently skipping this block on every future run. That's what
+-- keeps a later, deliberately-created department 'admin' from ever being
+-- swept up by this migration.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM users WHERE role = 'super_admin') THEN
+    UPDATE users SET role = 'super_admin' WHERE role = 'admin';
+  END IF;
+END $$;

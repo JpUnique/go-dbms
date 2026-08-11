@@ -567,6 +567,10 @@ func (h *AuthHandler) AdminCreateUser(c *gin.Context) {
 	}
 	user, err := h.service.AdminCreateUser(c.Request.Context(), req.Email, req.Password, req.Name, req.Role, req.Department)
 	if err != nil {
+		if err == utils.ErrInvalidInput {
+			utils.Error(c, http.StatusBadRequest, "invalid role")
+			return
+		}
 		utils.Error(c, http.StatusConflict, "email already in use")
 		return
 	}
@@ -588,9 +592,64 @@ func (h *AuthHandler) AdminUpdateUser(c *gin.Context) {
 	}
 	user, err := h.service.AdminUpdateUser(c.Request.Context(), userID, req.Name, req.Email, req.Role, req.Department)
 	if err != nil {
+		if err == utils.ErrInvalidInput {
+			utils.Error(c, http.StatusBadRequest, "invalid role")
+			return
+		}
 		utils.Error(c, http.StatusInternalServerError, "failed to update user")
 		return
 	}
+	utils.Success(c, gin.H{"user": user})
+}
+
+// GetDepartmentUsers — GET /users/department (DeptAdminOnly: admin or
+// super_admin). An "admin" caller is scoped server-side to their own
+// department; super_admin sees everyone.
+func (h *AuthHandler) GetDepartmentUsers(c *gin.Context) {
+	userID, _ := c.Get("userId")
+	role, _ := c.Get("role")
+
+	users, err := h.service.GetUsersInCallersDepartment(c.Request.Context(), userID.(string), role.(string))
+	if err != nil {
+		utils.Error(c, http.StatusInternalServerError, "failed to fetch users")
+		return
+	}
+
+	utils.Success(c, gin.H{"users": users})
+}
+
+// UpdateUserRole — PATCH /users/:id/role (DeptAdminOnly: admin or
+// super_admin). Narrower than AdminUpdateUser — see
+// AuthService.UpdateUserRoleScoped for the department/role guard applied
+// to a plain "admin" caller.
+func (h *AuthHandler) UpdateUserRole(c *gin.Context) {
+	callerID, _ := c.Get("userId")
+	callerRole, _ := c.Get("role")
+	targetID := c.Param("id")
+
+	var req struct {
+		Role string `json:"role" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.Error(c, http.StatusBadRequest, "role required")
+		return
+	}
+
+	user, err := h.service.UpdateUserRoleScoped(c.Request.Context(), callerID.(string), callerRole.(string), targetID, req.Role)
+	if err != nil {
+		switch err {
+		case utils.ErrInvalidInput:
+			utils.Error(c, http.StatusBadRequest, "invalid role")
+		case utils.ErrUnauthorized:
+			utils.Error(c, http.StatusForbidden, "cannot set that role for that user")
+		case utils.ErrNotFound:
+			utils.Error(c, http.StatusNotFound, "user not found")
+		default:
+			utils.Error(c, http.StatusInternalServerError, "failed to update role")
+		}
+		return
+	}
+
 	utils.Success(c, gin.H{"user": user})
 }
 

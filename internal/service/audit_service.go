@@ -28,7 +28,7 @@ func (s *AuditService) GetAll(
 	offset int,
 ) ([]models.AuditLog, error) {
 
-	isAdmin := role == "admin"
+	isAdmin := role == "super_admin"
 
 	logs, err := s.repo.GetAll(
 		ctx,

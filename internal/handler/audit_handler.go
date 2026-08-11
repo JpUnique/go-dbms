@@ -59,7 +59,7 @@ func (h *AuditHandler) GetAll(c *gin.Context) {
 func (h *AuditHandler) Delete(c *gin.Context) {
 
 	role, _ := c.Get("role")
-	if role.(string) != "admin" {
+	if role.(string) != "super_admin" {
 		utils.Error(c, http.StatusForbidden, "admin only")
 		return
 	}

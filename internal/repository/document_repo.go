@@ -175,6 +175,85 @@ func (r *DocumentRepository) GetByID(
 	return doc, nil
 }
 
+// GetAllByFolderID returns every non-trashed document directly inside a
+// folder (not recursive) — unpaginated, since GetByUserWithFilter's
+// DocumentQuery is built for paginated browsing, not a full-subtree walk
+// like FolderService.CopyRecursive needs.
+func (r *DocumentRepository) GetAllByFolderID(ctx context.Context, folderID string) ([]models.Document, error) {
+
+	query := `
+    SELECT id, title, file_name, file_key, file_type, file_size,
+           owner_id, status, version, is_starred,
+           created_at, updated_at
+    FROM documents
+    WHERE folder_id = $1 AND status != 'archived'
+    `
+
+	rows, err := r.db.Query(ctx, query, folderID)
+	if err != nil {
+		return nil, fmt.Errorf("document repo get all by folder id: %w", err)
+	}
+	defer rows.Close()
+
+	var docs []models.Document
+	for rows.Next() {
+		var d models.Document
+		if err := rows.Scan(
+			&d.ID, &d.Title, &d.FileName, &d.FileKey, &d.FileType, &d.FileSize,
+			&d.OwnerID, &d.Status, &d.Version, &d.IsStarred,
+			&d.CreatedAt, &d.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("document repo get all by folder id scan: %w", err)
+		}
+		docs = append(docs, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("document repo get all by folder id rows: %w", err)
+	}
+
+	return docs, nil
+}
+
+// GetByIDInternal fetches a document by ID with no ownership/sharing check —
+// only for internal server-side use (the upload worker pool needs the owner
+// and file_key to pull bytes back out of MinIO), never exposed via a handler.
+func (r *DocumentRepository) GetByIDInternal(ctx context.Context, docID string) (*models.Document, error) {
+
+	query := `
+    SELECT id, title, file_name, file_key, file_type, file_size,
+           owner_id, status, version, is_starred,
+           created_at, updated_at
+    FROM documents
+    WHERE id = $1
+    `
+
+	doc := &models.Document{}
+
+	err := r.db.QueryRow(ctx, query, docID).Scan(
+		&doc.ID,
+		&doc.Title,
+		&doc.FileName,
+		&doc.FileKey,
+		&doc.FileType,
+		&doc.FileSize,
+		&doc.OwnerID,
+		&doc.Status,
+		&doc.Version,
+		&doc.IsStarred,
+		&doc.CreatedAt,
+		&doc.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("document repo get by id internal: %w", err)
+	}
+
+	return doc, nil
+}
+
 // GetByIDForDownload is like GetByID, but a share only grants access here
 // if its permission is specifically "download" — a "view"-only share must
 // not be able to download the file. Admins and same-department users get
@@ -427,25 +506,41 @@ func (r *DocumentRepository) UpdateLatestVersion(
 	return nil
 }
 
-// GetByUserWithFilter lists the caller's own documents. For non-admins with
-// a department set, this is widened to also include every document in that
-// same department (not just their own uploads) — admins are unchanged here
-// (still their own uploads only; cross-department browsing for admins is
-// served by the separate GetByDepartment, not by widening this query).
+// GetByUserWithFilter lists the caller's own documents. For a
+// department-scoped "admin" (and editor/viewer) with a department set,
+// this is widened to also include every document in that same department.
+// super_admin (isAdmin=true) bypasses owner/department scoping entirely —
+// otherwise a super_admin with no personal uploads and no department set
+// would see nothing here despite the Dashboard's stats counting every
+// document system-wide, which is exactly the mismatch this fixes.
 func (r *DocumentRepository) GetByUserWithFilter(
 	ctx context.Context,
 	userID string,
+	isAdmin bool,
 	department *string,
 	query models.DocumentQuery,
 ) ([]models.DocumentWithMeta, int, error) {
 
-	ownerCondition := "d.owner_id = $1"
-	args := []interface{}{userID}
-	argIndex := 2
+	// Every placeholder must be referenced — Postgres's extended query
+	// protocol errors on a bound-but-unused parameter — so args/argIndex
+	// are built up conditionally rather than assuming $1=userID always.
+	var ownerCondition string
+	var args []interface{}
+	argIndex := 1
 
-	if department != nil {
-		ownerCondition = fmt.Sprintf("(d.owner_id = $1 OR d.department = $%d)", argIndex)
-		args = append(args, *department)
+	switch {
+	case isAdmin:
+		// super_admin bypasses owner/department scoping entirely — same
+		// bypass GetByID/GetByIDForDownload already grant, just missing
+		// here before.
+		ownerCondition = "TRUE"
+	case department != nil:
+		ownerCondition = fmt.Sprintf("(d.owner_id = $%d OR d.department = $%d)", argIndex, argIndex+1)
+		args = append(args, userID, *department)
+		argIndex += 2
+	default:
+		ownerCondition = fmt.Sprintf("d.owner_id = $%d", argIndex)
+		args = append(args, userID)
 		argIndex++
 	}
 

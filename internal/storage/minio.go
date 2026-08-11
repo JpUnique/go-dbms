@@ -186,6 +186,42 @@ func GetFileBytes(username, fileKey string) ([]byte, string, error) {
 }
 
 // ======================================
+// COPY FILE (server-side, no bytes through the app)
+// ======================================
+// CopyObject duplicates an object entirely within MinIO via
+// client.CopyObject — used for "copy document", where the destination is
+// always the caller's own bucket even when copying from someone else's
+// document (folders have no cross-user sharing model, so a copy becomes a
+// new, independently-owned document).
+func CopyObject(srcUsername, srcFileKey, dstUsername, dstFileKey string) error {
+
+	if client == nil {
+		return errors.New("minio client not initialized")
+	}
+
+	ctx := context.Background()
+
+	if err := EnsureUserBucket(ctx, dstUsername); err != nil {
+		return err
+	}
+
+	src := minio.CopySrcOptions{
+		Bucket: getUserBucket(srcUsername),
+		Object: srcFileKey,
+	}
+	dst := minio.CopyDestOptions{
+		Bucket: getUserBucket(dstUsername),
+		Object: dstFileKey,
+	}
+
+	if _, err := client.CopyObject(ctx, dst, src); err != nil {
+		return fmt.Errorf("copy object failed: %w", err)
+	}
+
+	return nil
+}
+
+// ======================================
 // DELETE FILE
 // ======================================
 func Delete(username, fileKey string) error {

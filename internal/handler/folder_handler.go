@@ -189,6 +189,44 @@ func (h *FolderHandler) Update(c *gin.Context) {
 }
 
 // ==============================
+// COPY FOLDER (recursive)
+// ==============================
+func (h *FolderHandler) Copy(c *gin.Context) {
+
+	userID, exists := c.Get("userId")
+	if !exists {
+		utils.Error(c, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	role, _ := c.Get("role")
+
+	folderID := c.Param("id")
+
+	var req struct {
+		ParentID *string `json:"parent_id"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	folder, err := h.service.CopyRecursive(c.Request.Context(), userID.(string), role.(string), folderID, req.ParentID)
+	if err != nil {
+
+		switch err {
+		case utils.ErrNotFound:
+			utils.Error(c, http.StatusNotFound, "folder not found")
+		case utils.ErrTooLarge:
+			utils.Error(c, http.StatusUnprocessableEntity, "folder is too large to copy")
+		default:
+			utils.Error(c, http.StatusInternalServerError, "failed to copy folder")
+		}
+		return
+	}
+
+	utils.Created(c, gin.H{
+		"folder": folder,
+	})
+}
+
+// ==============================
 // DELETE FOLDER
 // ==============================
 func (h *FolderHandler) Delete(c *gin.Context) {

@@ -11,12 +11,12 @@ func RegisterReviewRoutes(router *gin.RouterGroup, h *handler.ReviewHandler) {
 	doc := router.Group("/documents/:id")
 	doc.Use(middleware.AuthMiddleware())
 	doc.POST("/submit-review", h.Submit)
-	doc.POST("/approve", middleware.AdminOnly(), h.Approve)
-	doc.POST("/reject", middleware.AdminOnly(), h.Reject)
+	doc.POST("/approve", middleware.SuperAdminOnly(), h.Approve)
+	doc.POST("/reject", middleware.SuperAdminOnly(), h.Reject)
 	doc.GET("/reviews", h.GetByDocument)
 
 	// Admin review queue
 	queue := router.Group("/review-queue")
-	queue.Use(middleware.AuthMiddleware(), middleware.AdminOnly())
+	queue.Use(middleware.AuthMiddleware(), middleware.SuperAdminOnly())
 	queue.GET("", h.PendingQueue)
 }

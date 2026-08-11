@@ -205,6 +205,60 @@ func (r *FolderRepository) Update(
 	return folder, nil
 }
 
+// GetOrCreateByNameAndParent returns the existing folder matching
+// (name, parent_id, owner_id) or creates it. The DO UPDATE no-op (instead of
+// DO NOTHING) is required so RETURNING still yields a row on conflict —
+// DO NOTHING returns zero rows, which would look like a failed create.
+func (r *FolderRepository) GetOrCreateByNameAndParent(
+	ctx context.Context,
+	ownerID string,
+	parentID *string,
+	name string,
+	department *string,
+) (*models.Folder, error) {
+
+	var query string
+	var args []interface{}
+
+	if parentID == nil {
+		query = `
+        INSERT INTO folders (name, parent_id, owner_id, department)
+        VALUES ($1, NULL, $2, $3)
+        ON CONFLICT (name, owner_id) WHERE parent_id IS NULL
+        DO UPDATE SET updated_at = folders.updated_at
+        RETURNING id, name, owner_id, parent_id, department, created_at, updated_at
+        `
+		args = []interface{}{name, ownerID, department}
+	} else {
+		query = `
+        INSERT INTO folders (name, parent_id, owner_id, department)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT ON CONSTRAINT uniq_folder
+        DO UPDATE SET updated_at = folders.updated_at
+        RETURNING id, name, owner_id, parent_id, department, created_at, updated_at
+        `
+		args = []interface{}{name, *parentID, ownerID, department}
+	}
+
+	folder := &models.Folder{}
+
+	err := r.db.QueryRow(ctx, query, args...).Scan(
+		&folder.ID,
+		&folder.Name,
+		&folder.OwnerID,
+		&folder.ParentID,
+		&folder.Department,
+		&folder.CreatedAt,
+		&folder.UpdatedAt,
+	)
+
+	if err != nil {
+		return nil, fmt.Errorf("folder repo get or create: %w", err)
+	}
+
+	return folder, nil
+}
+
 func (r *FolderRepository) Delete(
 	ctx context.Context,
 	folderID string,

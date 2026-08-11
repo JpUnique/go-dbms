@@ -9,12 +9,13 @@ import (
 
 // resolveDeptScope turns a JWT role into the (isAdmin, department) pair
 // repos need to widen an owner_id-only check to "own OR same department":
-// admins bypass department scoping entirely (department stays nil, isAdmin
-// does the work); everyone else gets their own department looked up.
-// department stays nil if the user has none set. Shared by
-// DocumentService, DocumentVersionService, and TagService.
+// only super_admin bypasses department scoping entirely (department stays
+// nil, isAdmin does the work); everyone else — including the
+// department-scoped "admin" role — gets their own department looked up,
+// same as editor/viewer. department stays nil if the user has none set.
+// Shared by DocumentService, DocumentVersionService, and TagService.
 func resolveDeptScope(ctx context.Context, userRepo *repository.UserRepository, userID, role string) (isAdmin bool, department *string, err error) {
-	if role == "admin" {
+	if role == "super_admin" {
 		return true, nil, nil
 	}
 

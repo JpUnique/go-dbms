@@ -98,7 +98,7 @@ func createAdminUser(ctx context.Context, tx pgx.Tx, creds *AdminCredentials, pa
 	// Try inserting new admin
 	err := tx.QueryRow(ctx, `
         INSERT INTO users (email, password_hash, name, role, department, status)
-        VALUES ($1, $2, $3, 'admin', $4, 'active')
+        VALUES ($1, $2, $3, 'super_admin', $4, 'active')
         ON CONFLICT DO NOTHING
         RETURNING id
     `,

@@ -92,6 +92,39 @@ func (h *BulkHandler) Move(c *gin.Context) {
 	utils.Success(c, gin.H{"moved": count})
 }
 
+func (h *BulkHandler) Copy(c *gin.Context) {
+
+	userID, _ := c.Get("userId")
+	role, _ := c.Get("role")
+
+	var req struct {
+		IDs      []string `json:"ids"`
+		FolderID *string  `json:"folder_id"`
+	}
+
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		utils.Error(c, http.StatusBadRequest, "invalid request")
+		return
+	}
+
+	copied, failedIDs, err := h.service.Copy(
+		c.Request.Context(),
+		userID.(string),
+		role.(string),
+		req.IDs,
+		req.FolderID,
+	)
+	if err != nil {
+		utils.Error(c, http.StatusInternalServerError, "bulk copy failed")
+		return
+	}
+
+	utils.Created(c, gin.H{
+		"documents":  copied,
+		"failed_ids": failedIDs,
+	})
+}
+
 func (h *BulkHandler) Update(c *gin.Context) {
 
 	userID, _ := c.Get("userId")

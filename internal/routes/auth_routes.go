@@ -36,10 +36,10 @@ func RegisterAuthRoutes(
 
 	authProtected.POST("/logout", authHandler.Logout)
 	authProtected.GET("/me", authHandler.Me)
-	// Self-service password change is admin-only — regular users can't
-	// change their own password; an admin resets it for them via
-	// POST /users/:id/reset-password instead.
-	authProtected.PUT("/change-password", middleware.AdminOnly(), authHandler.ChangePassword)
+	// Self-service password change is super-admin-only — regular users
+	// can't change their own password; a super admin resets it for them
+	// via POST /users/:id/reset-password instead.
+	authProtected.PUT("/change-password", middleware.SuperAdminOnly(), authHandler.ChangePassword)
 
 	authProtected.POST("/2fa/enable", authHandler.Enable2FA)
 	authProtected.POST("/2fa/verify", authHandler.Verify2FA)
@@ -58,11 +58,15 @@ func RegisterAuthRoutes(
 	users.GET("/stats/departments", authHandler.GetDepartmentStats)
 	users.GET("/directory", authHandler.GetDirectory) // workspace member list — any auth'd user
 
-	// user management endpoints — admin only
-	users.GET("", middleware.AdminOnly(), authHandler.GetAllUsers)
-	users.POST("", middleware.AdminOnly(), authHandler.AdminCreateUser)
-	users.PATCH("/:id", middleware.AdminOnly(), authHandler.AdminUpdateUser)
-	users.PATCH("/:id/status", middleware.AdminOnly(), authHandler.AdminToggleStatus)
-	users.POST("/:id/reset-password", middleware.AdminOnly(), authHandler.AdminResetPassword)
-	users.DELETE("/:id", middleware.AdminOnly(), authHandler.AdminDeleteUser)
+	// department-scoped user management — admin (own department only) or super_admin (everyone)
+	users.GET("/department", middleware.DeptAdminOnly(), authHandler.GetDepartmentUsers)
+	users.PATCH("/:id/role", middleware.DeptAdminOnly(), authHandler.UpdateUserRole)
+
+	// user management endpoints — super admin only
+	users.GET("", middleware.SuperAdminOnly(), authHandler.GetAllUsers)
+	users.POST("", middleware.SuperAdminOnly(), authHandler.AdminCreateUser)
+	users.PATCH("/:id", middleware.SuperAdminOnly(), authHandler.AdminUpdateUser)
+	users.PATCH("/:id/status", middleware.SuperAdminOnly(), authHandler.AdminToggleStatus)
+	users.POST("/:id/reset-password", middleware.SuperAdminOnly(), authHandler.AdminResetPassword)
+	users.DELETE("/:id", middleware.SuperAdminOnly(), authHandler.AdminDeleteUser)
 }

@@ -25,7 +25,7 @@ func (h *ReportHandler) Get(c *gin.Context) {
 	userID, _ := c.Get("userId")
 
 	role, _ := c.Get("role")
-	if c.Query("scope") == "all" && role.(string) != "admin" {
+	if c.Query("scope") == "all" && role.(string) != "super_admin" {
 		utils.Error(c, http.StatusForbidden, "admin only")
 		return
 	}
