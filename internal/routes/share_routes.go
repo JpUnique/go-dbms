@@ -11,6 +11,7 @@ func RegisterShareRoutes(router *gin.RouterGroup, handler *handler.ShareHandler)
 	// public (no auth)
 	pub := router.Group("/shares")
 	pub.GET("/public/:token", handler.PublicAccess)
+	pub.POST("/public/:token/preview", handler.Preview)
 	pub.POST("/public/:token/download", handler.Download)
 
 	// protected
