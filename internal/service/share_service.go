@@ -128,6 +128,41 @@ func (s *ShareService) PublicAccess(
 	}, nil
 }
 
+func (s *ShareService) Preview(
+	ctx context.Context,
+	token string,
+	password string,
+) ([]byte, string, string, error) {
+	share, doc, err := s.repo.GetByToken(ctx, token)
+	if err != nil || share == nil {
+		return nil, "", "", fmt.Errorf("share not found")
+	}
+
+	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
+		return nil, "", "", fmt.Errorf("link expired")
+	}
+
+	if share.Permission != "view" && share.Permission != "download" {
+		return nil, "", "", fmt.Errorf("preview not allowed")
+	}
+
+	if share.PasswordHash != nil {
+		if err := bcrypt.CompareHashAndPassword(
+			[]byte(*share.PasswordHash),
+			[]byte(password),
+		); err != nil {
+			return nil, "", "", fmt.Errorf("invalid password")
+		}
+	}
+
+	data, contentType, err := storage.GetFileBytes(share.OwnerName, doc.FileKey)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("load shared document preview: %w", err)
+	}
+
+	return data, contentType, doc.FileName, nil
+}
+
 // ======================================
 // DOWNLOAD (OPTIMIZED + SAFE)
 // ======================================
