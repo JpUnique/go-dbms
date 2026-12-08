@@ -89,6 +89,37 @@ func (h *ShareHandler) PublicAccess(c *gin.Context) {
 	utils.Success(c, result)
 }
 
+func (h *ShareHandler) Preview(c *gin.Context) {
+	token := c.Param("token")
+	var body struct {
+		Password string `json:"password"`
+	}
+
+	if err := c.ShouldBindJSON(&body); err != nil {
+		utils.Error(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	data, contentType, _, err := h.service.Preview(
+		c.Request.Context(),
+		token,
+		body.Password,
+	)
+	if err != nil {
+		utils.Error(c, http.StatusForbidden, err.Error())
+		return
+	}
+
+	if contentType == "" || contentType == "application/octet-stream" {
+		contentType = "application/octet-stream"
+	}
+
+	c.Header("Content-Disposition", "inline")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, contentType, data)
+}
+
 func (h *ShareHandler) Download(c *gin.Context) {
 
 	token := c.Param("token")

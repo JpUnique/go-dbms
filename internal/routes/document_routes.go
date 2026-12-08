@@ -12,9 +12,6 @@ func RegisterDocumentRoutes(
 	documentHandler *handler.DocumentHandler,
 ) {
 
-	// Token-authenticated streaming (no middleware — handler validates ?token= itself)
-	router.GET("/documents/:id/stream", documentHandler.Stream)
-
 	docs := router.Group("/documents")
 	docs.Use(middleware.AuthMiddleware())
 
@@ -31,6 +28,7 @@ func RegisterDocumentRoutes(
 	docs.GET("/department-counts", middleware.SuperAdminOnly(), documentHandler.CountByDepartment)
 
 	docs.GET("/:id", documentHandler.GetOne)
+	docs.GET("/:id/stream", documentHandler.Stream)
 	docs.GET("/:id/download", documentHandler.Download)
 	docs.PATCH("/:id", documentHandler.Update)
 	docs.DELETE("/:id", documentHandler.Delete)

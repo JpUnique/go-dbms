@@ -36,16 +36,19 @@ jobs:
 
       # Docker login
       - name: Docker login
+        if: startsWith(github.ref, 'refs/tags/v')
         run: echo "${{ secrets.DOCKER_PASSWORD }}" | docker login -u "${{ secrets.DOCKER_USERNAME }}" --password-stdin
 
       # Build image
       - name: Build Docker image
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           docker build -t ${{ secrets.DOCKER_USERNAME }}/go-dbms:${{ steps.vars.outputs.VERSION }} .
           docker tag ${{ secrets.DOCKER_USERNAME }}/go-dbms:${{ steps.vars.outputs.VERSION }} ${{ secrets.DOCKER_USERNAME }}/go-dbms:latest
 
       # Push images
       - name: Push Docker images
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           docker push ${{ secrets.DOCKER_USERNAME }}/go-dbms:${{ steps.vars.outputs.VERSION }}
           docker push ${{ secrets.DOCKER_USERNAME }}/go-dbms:latest

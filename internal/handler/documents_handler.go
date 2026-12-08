@@ -191,23 +191,12 @@ func (h *DocumentHandler) Download(c *gin.Context) {
 
 // ==============================
 // STREAM DOCUMENT (inline preview)
-// Auth via ?token= query param so iframes can load it without headers.
 // ==============================
 func (h *DocumentHandler) Stream(c *gin.Context) {
-	tokenStr := c.Query("token")
-	if tokenStr == "" {
-		c.Status(http.StatusUnauthorized)
-		return
-	}
-
-	claims, err := utils.VerifyAccessToken(tokenStr)
-	if err != nil {
-		c.Status(http.StatusUnauthorized)
-		return
-	}
-
+	userID, _ := c.Get("userId")
+	role, _ := c.Get("role")
 	docID := c.Param("id")
-	doc, err := h.service.GetByID(c.Request.Context(), docID, claims.UserID, claims.Role)
+	doc, err := h.service.GetByID(c.Request.Context(), docID, userID.(string), role.(string))
 	if err != nil {
 		c.Status(http.StatusNotFound)
 		return
@@ -226,7 +215,7 @@ func (h *DocumentHandler) Stream(c *gin.Context) {
 	}
 
 	c.Header("Content-Disposition", "inline")
-	c.Header("Cache-Control", "private, max-age=300")
+	c.Header("Cache-Control", "private, no-store")
 	c.Data(http.StatusOK, contentType, data)
 }
 
